@@ -9,16 +9,17 @@
 1. [The big picture](#1-the-big-picture)
 2. [Language models: LLMs vs chat models](#2-language-models-llms-vs-chat-models)
 3. [How LangChain structures models (the class tree)](#3-how-langchain-structures-models-the-class-tree)
-4. [Setup: keys, `.env`, packages](#4-setup-keys-env-packages)
-5. [Calling a model: `invoke()` and what comes back](#5-calling-a-model-invoke-and-what-comes-back)
-6. [Model parameters: temperature and max tokens](#6-model-parameters-temperature-and-max-tokens)
-7. [Closed-source chat models: OpenAI, Anthropic, Google](#7-closed-source-chat-models-openai-anthropic-google)
-8. [Open-source models](#8-open-source-models)
-9. [Embedding models](#9-embedding-models)
-10. [Mini-app: document similarity](#10-mini-app-document-similarity)
-11. [What changed in LangChain v1 (vs 0.3)](#11-what-changed-in-langchain-v1-vs-03)
-12. [How this connects to RepoLens and Issue Navigator](#12-how-this-connects-to-repolens-and-issue-navigator)
-13. [Revision: cheat sheet, common errors, self-quiz](#13-revision-cheat-sheet-common-errors-self-quiz)
+4. [The layers: API, SDK, LangChain core, integration packages](#4-the-layers-api-sdk-langchain-core-integration-packages)
+5. [Setup: keys, `.env`, packages](#5-setup-keys-env-packages)
+6. [Calling a model: `invoke()` and what comes back](#6-calling-a-model-invoke-and-what-comes-back)
+7. [Model parameters: temperature and max tokens](#7-model-parameters-temperature-and-max-tokens)
+8. [Closed-source chat models: OpenAI, Anthropic, Google](#8-closed-source-chat-models-openai-anthropic-google)
+9. [Open-source models](#9-open-source-models)
+10. [Embedding models](#10-embedding-models)
+11. [Mini-app: document similarity](#11-mini-app-document-similarity)
+12. [What changed in LangChain v1 (vs 0.3)](#12-what-changed-in-langchain-v1-vs-03)
+13. [How this connects to RepoLens and Issue Navigator](#13-how-this-connects-to-repolens-and-issue-navigator)
+14. [Revision: cheat sheet, common errors, self-quiz](#14-revision-cheat-sheet-common-errors-self-quiz)
 
 ---|---|
 | 2:20 | What the Models component is |
@@ -54,6 +55,7 @@ works across providers. Switching providers becomes a change of one import and o
 a rewrite.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     APP["Your code"] --> IF["LangChain Models interface<br/>same methods, same response shape"]
     IF --> O["OpenAI"]
@@ -67,6 +69,7 @@ flowchart LR
 > **The most important idea here:** LangChain works with two kinds of models.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart TD
     M["Models component"] --> LM["Language models<br/>text in → text out"]
     M --> EM["Embedding models<br/>text in → numbers out"]
@@ -107,6 +110,7 @@ text. Texts with similar meaning end up as vectors that point in similar directi
   messages** (each with a role) and returns a **message**.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     subgraph LLM["LLM (legacy)"]
         direction LR
@@ -163,6 +167,7 @@ Opening LangChain's source shows *why* `OpenAI` and `ChatOpenAI` behave
 differently: **they inherit from different base classes.**
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 classDiagram
     class Runnable {
         +invoke()
@@ -199,6 +204,20 @@ classDiagram
     Embeddings <|-- HuggingFaceEmbeddings
 ```
 
+> **How to read this diagram:** the hollow triangle points at the **parent**. `BaseLanguageModel <|-- BaseLLM`
+> means *BaseLLM inherits from BaseLanguageModel* (in Python: `class BaseLLM(BaseLanguageModel)`).
+> As a tree:
+>
+> ```text
+> Runnable
+>  └── BaseLanguageModel        shared parent of both kinds of language model
+>       ├── BaseLLM             every LLM        (OpenAI, GoogleGenerativeAI, HuggingFacePipeline, …)
+>       └── BaseChatModel       every chat model (ChatOpenAI, ChatGoogleGenerativeAI, ChatHuggingFace, …)
+>
+> Embeddings                    a separate family, not a Runnable
+>  └── OpenAIEmbeddings, GoogleGenerativeAIEmbeddings, HuggingFaceEmbeddings
+> ```
+
 Things to notice:
 
 - **Every LLM inherits `BaseLLM`. Every chat model inherits `BaseChatModel`.** That's the real
@@ -209,14 +228,465 @@ Things to notice:
 - **Embedding models are a separate family.** They aren't Runnables and don't use `invoke`. They
   have `embed_query` and `embed_documents`.
 - `HuggingFaceEndpoint` and `HuggingFacePipeline` are **LLMs**. `ChatHuggingFace` *wraps* one of
-  them to turn it into a chat model (see §8).
+  them to turn it into a chat model (see §9).
 
 > **Tip:** in VS Code, **Cmd+click** a class name (e.g. `ChatGoogleGenerativeAI`) to open its
 > source. Reading the class it inherits from is a great way to learn.
 
 ---
 
-## 4. Setup: keys, `.env`, packages
+## 4. The layers: API, SDK, LangChain core, integration packages
+
+Classes like `OpenAI`, `ChatOpenAI` and `ChatGoogleGenerativeAI` are easy to mistake for SDKs.
+**None of them is an SDK.** They are LangChain (framework) classes that *use* an SDK underneath.
+There are four layers between your code and the model, and every class you meet belongs to
+exactly one of them.
+
+```text
+ your code
+ ───────────────────────────────────────────────────────────────────────────────
+ Layer 3  Integration packages   ChatOpenAI, ChatGoogleGenerativeAI, …   framework (adapters)
+ Layer 2  LangChain core         BaseLLM, BaseChatModel, Runnable        framework (abstractions)
+ Layer 1  Provider SDK           openai.OpenAI, genai.Client             provider's library
+ Layer 0  Provider API           /v1/chat/completions, generateContent   provider's servers
+ ───────────────────────────────────────────────────────────────────────────────
+ the model
+```
+
+### Layer 0: the provider API (on the company's servers)
+
+The model runs on the company's servers, which expose **HTTP endpoints**. Historically there were
+two kinds, and **this is where "LLM" vs "chat model" really starts**:
+
+| Kind of endpoint | Input → output | Examples |
+|---|---|---|
+| **Completion** (old) | one text prompt → continued text | OpenAI `POST /v1/completions` |
+| **Chat** (current) | role-tagged messages → one message | OpenAI `POST /v1/chat/completions`, Gemini `generateContent`, Anthropic `POST /v1/messages` |
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    subgraph OAI["OpenAI's servers"]
+        C1["/v1/completions<br/>prompt → text<br/>(legacy)"]
+        C2["/v1/chat/completions<br/>messages → message"]
+    end
+    subgraph GOO["Google's servers"]
+        G1["generateContent<br/>messages → message<br/>(chat only)"]
+    end
+    M1(("GPT models")) --- C1
+    M1 --- C2
+    M2(("Gemini models")) --- G1
+```
+
+OpenAI still offers both kinds. **Gemini only offers the chat kind.** That matters in Layer 3.
+
+### Layer 1: the provider SDK (the company's Python library)
+
+Writing raw HTTP requests is tedious, so each provider ships an **SDK (Software Development Kit)**:
+a library that handles URLs, authentication, request and response formats, errors and retries.
+
+| Provider | SDK package | Main class (a *client*) | Methods you'd call |
+|---|---|---|---|
+| OpenAI | `openai` | `openai.OpenAI` | `client.completions.create(...)`, `client.chat.completions.create(...)` |
+| Google | `google-genai` | `genai.Client` | `client.models.generate_content(...)` (used directly in RepoLens) |
+| Anthropic | `anthropic` | `anthropic.Anthropic` | `client.messages.create(...)` |
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    subgraph SDK1["openai SDK"]
+        O["openai.OpenAI()<br/>.completions.create()<br/>.chat.completions.create()"]
+    end
+    subgraph SDK2["google-genai SDK"]
+        G["genai.Client()<br/>.models.generate_content()"]
+    end
+    subgraph SDK3["anthropic SDK"]
+        A["anthropic.Anthropic()<br/>.messages.create()"]
+    end
+    O -->|HTTPS| E1["OpenAI API"]
+    G -->|HTTPS| E2["Gemini API"]
+    A -->|HTTPS| E3["Anthropic API"]
+```
+
+**Every SDK is provider-specific:** different class names, method names, request shapes and
+response objects. Code written against one does not run on another. That is the problem LangChain
+solves.
+
+### Layer 2: LangChain core (the framework's abstractions)
+
+`langchain-core` defines **abstract base classes**. They contain no HTTP code and know nothing
+about OpenAI or Google. They only define the *shape* every model must have:
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart TD
+    R["Runnable<br/>invoke() · batch() · stream()"]
+    BLM["BaseLanguageModel"]
+    LLM["BaseLLM<br/>= BaseLanguageModel[str]<br/>invoke() returns a str"]
+    CHAT["BaseChatModel<br/>= BaseLanguageModel[AIMessage]<br/>invoke() returns an AIMessage"]
+    R --> BLM
+    BLM --> LLM
+    BLM --> CHAT
+```
+
+From the installed source:
+
+```python
+class BaseLLM(BaseLanguageModel[str], ABC): ...              # langchain_core/language_models/llms.py
+class BaseChatModel(BaseLanguageModel[AIMessage], ABC): ...  # langchain_core/language_models/chat_models.py
+```
+
+**The output type is written into the class definition itself.** That is the whole LLM vs chat model
+difference, in code. *(ABC means abstract: you can't use these directly; something must subclass
+them.)*
+
+### Layer 3: integration packages (the framework's adapters)
+
+These are the classes you actually import. Each one does **two jobs**:
+
+1. **Inherits** a Layer 2 base class: that gives it LangChain's standard shape (**"is a"**).
+2. **Calls** a Layer 1 SDK inside: that does the real work (**"has a" / "uses"**).
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    subgraph CORE["Layer 2 · langchain-core"]
+        BL["BaseLLM"]
+        BC["BaseChatModel"]
+    end
+    subgraph INT["Layer 3 · integration packages"]
+        OL["OpenAI"]
+        OC["ChatOpenAI"]
+        GL["GoogleGenerativeAI"]
+        GC["ChatGoogleGenerativeAI"]
+    end
+    subgraph SDKS["Layer 1 · SDKs"]
+        S1["openai.OpenAI<br/>.completions"]
+        S2["openai.OpenAI<br/>.chat.completions"]
+        S3["genai.Client"]
+    end
+    OL -.->|is a| BL
+    GL -.->|is a| BL
+    OC -.->|is a| BC
+    GC -.->|is a| BC
+    OL -->|uses| S1
+    OC -->|uses| S2
+    GC -->|uses| S3
+    GL -->|"uses (a chat model!)"| GC
+```
+
+*(Dotted arrow = inherits its shape. Solid arrow = calls inside to do the work.)*
+
+Checked in the installed packages:
+
+| LangChain class | Package | **Is a** (inherits) | **Uses** (inside) | Endpoint reached |
+|---|---|---|---|---|
+| `OpenAI` | `langchain-openai` | `BaseLLM` | SDK `openai.OpenAI(...).completions` | completion |
+| `ChatOpenAI` | `langchain-openai` | `BaseChatModel` | SDK `client.chat.completions` (or the newer Responses API) | chat |
+| `ChatGoogleGenerativeAI` | `langchain-google-genai` | `BaseChatModel` | SDK `genai.Client()` | chat |
+| `GoogleGenerativeAI` | `langchain-google-genai` | `BaseLLM` | **another LangChain class:** `ChatGoogleGenerativeAI` | chat |
+
+#### The special case: `GoogleGenerativeAI` (inheritance vs composition)
+
+Two *different* relationships are easy to mix up:
+
+| Relationship | Meaning | For `GoogleGenerativeAI` |
+|---|---|---|
+| **"is a"** (inheritance) | what it *looks like* to your code | it **is a** `BaseLLM`: str in, str out |
+| **"has a"** (composition) | what it holds *inside* to do the work | it **has a** `ChatGoogleGenerativeAI` stored in `self.client` |
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    BL["BaseLLM<br/>(shape: str → str)"]
+    GL["GoogleGenerativeAI"]
+    GC["ChatGoogleGenerativeAI<br/>in self.client"]
+    SDK["genai.Client"]
+    API["Gemini chat API"]
+    GL -.->|is a| BL
+    GL -->|has a| GC
+    GC -->|uses| SDK
+    SDK -->|HTTPS| API
+```
+
+`BaseLLM` doesn't call Gemini. It is only the *shape*. To do the work, `GoogleGenerativeAI` holds a
+chat model, and the chat model holds the SDK. Gemini has no completion endpoint, so there was
+nothing else for it to use.
+
+### A closer look at adapters
+
+The Layer 3 classes are **adapters**, and that one idea explains most of how LangChain works.
+
+#### The basic idea
+
+An **adapter** lets two things that don't fit together work together, **without changing either
+of them**. A travel plug adapter is the everyday example:
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    P["Your Indian charger<br/>(round pins)"] --> A["Travel adapter<br/>round pins in,<br/>flat pins out"] --> S["UK wall socket<br/>(flat pins)"]
+```
+
+- The charger doesn't change, and neither does the socket.
+- The adapter **translates** one shape into the other.
+- One charger works in every country, as long as you carry the right adapter for each.
+
+In software, the **Adapter design pattern** works the same way. It wraps an existing class whose
+interface doesn't match what your code expects, and exposes the interface your code *does* expect.
+It has four roles:
+
+| Role | Plug example | In LangChain |
+|---|---|---|
+| **Client**: the thing that wants to use something | your charger | **your code** |
+| **Target interface**: the shape the client expects | round-pin socket | **`BaseChatModel`** (`invoke()` → `AIMessage`) |
+| **Adaptee**: the existing thing with the wrong shape | UK socket | **the provider SDK** (`genai.Client`, `openai.OpenAI`) |
+| **Adapter**: translates between them | the travel adapter | **`ChatGoogleGenerativeAI`**, **`ChatOpenAI`**, … |
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart LR
+    C["Client<br/>your code"] -->|"expects"| T["Target interface<br/>BaseChatModel"]
+    AD["Adapter<br/>ChatGoogleGenerativeAI"] -.->|"is a (inherits)"| T
+    AD -->|"uses (translates for)"| AE["Adaptee<br/>google-genai SDK"]
+```
+
+#### Your mental model, made precise
+
+1. Adapters are **children of `BaseLLM` or `BaseChatModel`**, which are children of
+   `BaseLanguageModel` and, at the root, `Runnable`. This is the **"is a"** side: the shape.
+2. Adapters **use the SDK inside**. This is the **"has a / uses"** side: the work.
+3. The adapter's real job is **translation, in both directions**, between LangChain's standard
+   format and the provider's format.
+
+#### What "translate in both directions" means
+
+Every provider names things differently. The adapter converts **your standard input** into the
+provider's format, and the **provider's output** back into the standard:
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+sequenceDiagram
+    participant Y as Your code
+    participant A as ChatGoogleGenerativeAI (adapter)
+    participant S as google-genai SDK
+    participant G as Gemini API
+
+    Y->>A: invoke([SystemMessage("Be brief"), HumanMessage("hi")])
+    Note over A: translate IN<br/>SystemMessage → system_instruction<br/>HumanMessage → {role: "user", parts: [...]}
+    A->>S: SDK call with Gemini-format request
+    S->>G: HTTPS
+    G-->>S: Gemini response
+    S-->>A: response object
+    Note over A: translate OUT<br/>prompt_token_count → input_tokens<br/>candidates_token_count (+ thinking) → output_tokens
+    A-->>Y: AIMessage(content="Hello!", usage_metadata={input_tokens, output_tokens, ...})
+```
+
+Real translations, checked in the installed source:
+
+| Your code uses (LangChain standard) | Gemini adapter converts to/from | OpenAI adapter converts to/from |
+|---|---|---|
+| `SystemMessage(...)` | a separate `system_instruction` field (not a message) | a message with role `"system"` |
+| `HumanMessage(...)` | role `"user"` | role `"user"` |
+| `AIMessage(...)` (e.g. in history) | role **`"model"`** | role **`"assistant"`** |
+| `usage_metadata["input_tokens"]` | from `prompt_token_count` | from `prompt_tokens` |
+| `usage_metadata["output_tokens"]` | from `candidates_token_count` **+ thinking tokens** | from `completion_tokens` |
+
+*(Where to see it: Gemini's `_parse_chat_history()` and `_response_to_result()` in
+`langchain_google_genai/chat_models.py`; OpenAI's `_create_usage_metadata()` in
+`langchain_openai/chat_models/base.py`.)*
+
+Because of this, **your code always sends the same message types and reads the same
+`AIMessage` fields, whichever provider answers.** Provider differences stay inside the adapters.
+
+> Notice the last row: for Gemini, **thinking tokens are counted
+> as output tokens**. That's why a small output limit can leave a "thinking" model with nothing
+> left for the answer (see the max-tokens gotcha in §7).
+
+#### Who writes what: `invoke()` vs `_generate()`
+
+The adapter does **not** write `invoke()`. That method lives in the base class and is shared by
+every provider. The base class leaves exactly one gap for each adapter to fill: `_generate()`.
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart TD
+    I["model.invoke('hi')"] --> B["BaseChatModel.invoke()<br/>written ONCE in langchain-core<br/>(shared: callbacks, caching, batching, streaming)"]
+    B --> GEN["self._generate(messages)<br/>@abstractmethod: an empty slot"]
+    GEN --> G1["ChatGoogleGenerativeAI._generate()<br/>translate → genai SDK → translate back"]
+    GEN --> G2["ChatOpenAI._generate()<br/>translate → openai SDK → translate back"]
+    GEN --> G3["ChatAnthropic._generate()<br/>translate → anthropic SDK → translate back"]
+```
+
+In `langchain_core/language_models/chat_models.py`, `_generate` is marked `@abstractmethod`. Every
+chat-model adapter must provide it, and `invoke()` eventually calls it.
+
+| Written in | Methods | Same for every provider? |
+|---|---|---|
+| **Base class** (`BaseChatModel`, Layer 2) | `invoke()`, `batch()`, `stream()`, `generate()`, caching, callbacks | ✅ yes, written once |
+| **Adapter** (Layer 3) | `_generate()` (and `_llm_type`, optionally `_stream()`) | ❌ no, one per provider |
+
+This is why every model has the same `invoke()`, `batch()` and `stream()`. They're **inherited**,
+not rewritten. Each adapter writes only the provider-specific part. *(This split, where a base class
+fixes the overall steps and subclasses fill in one step, is called the **Template Method**
+pattern.)*
+
+#### What the framework exposes to you
+
+| You use | Layer | Example imports | Why |
+|---|---|---|---|
+| **Adapters** | 3 | `ChatGoogleGenerativeAI`, `ChatOpenAI`, `HuggingFaceEmbeddings` | to **talk to** a provider |
+| **Core types** | 2 | `HumanMessage`, `SystemMessage`, `AIMessage` (from `langchain_core.messages`); later prompts, Runnables | the **common language** every adapter speaks |
+| ~~The SDK~~ | 1 | *(none)* | **hidden.** Installed as a dependency and used by the adapter, never imported by you |
+
+#### Writing your own adapter
+
+Since an adapter is just "inherit the base class, fill in the abstract method", you can write one
+for anything: a model with no official integration, a company's internal API, or your own system.
+
+```python
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+class MyModelAdapter(BaseChatModel):            # "is a" BaseChatModel → gets invoke(), batch(), stream()
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        request = translate_in(messages)        # LangChain messages → your API's format
+        raw = my_api_client.call(request)       # "uses" your SDK / HTTP client
+        text, usage = translate_out(raw)        # your API's response → standard pieces
+        message = AIMessage(content=text, usage_metadata=usage)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    @property
+    def _llm_type(self) -> str:
+        return "my-model"
+```
+
+*(A sketch to show the shape: `translate_in`, `translate_out` and `my_api_client` stand in for
+your own code.)*
+
+The same pattern exists for every LangChain component: `Embeddings` (implement `embed_query` and
+`embed_documents`), `BaseRetriever` (implement `_get_relevant_documents`), and so on.
+**Issue Navigator** will use exactly this:
+
+| Navigator adapter | Inherits | Adapts |
+|---|---|---|
+| `RepoLensEmbeddings` | `Embeddings` | Gemini embeddings with RepoLens's exact settings (768 dims, task type, normalised) |
+| `RepoLensRetriever` | `BaseRetriever` | RepoLens's Postgres `<=>` search, as a LangChain retriever |
+
+#### In one picture
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart TD
+    subgraph YOU["Your code: speaks LangChain's standard"]
+        U["model.invoke([HumanMessage('hi')])  →  AIMessage"]
+    end
+    subgraph CORE["Layer 2 · langchain-core: defines the standard"]
+        BC["BaseChatModel<br/>invoke() · batch() · stream()<br/>_generate() = abstract slot"]
+        MSG["HumanMessage · SystemMessage · AIMessage"]
+    end
+    subgraph ADP["Layer 3 · adapters: fill the slot, translate both ways"]
+        A1["ChatGoogleGenerativeAI._generate()"]
+        A2["ChatOpenAI._generate()"]
+    end
+    subgraph SDK["Layer 1 · SDKs: hidden from you"]
+        S1["google-genai"]
+        S2["openai"]
+    end
+    U --> BC
+    U -.- MSG
+    A1 -.->|is a| BC
+    A2 -.->|is a| BC
+    A1 -->|uses| S1
+    A2 -->|uses| S2
+```
+
+### All four layers together
+
+```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
+flowchart TD
+    subgraph L4["Your code"]
+        U1["llm.invoke('…')"]
+        U2["model.invoke('…')"]
+        U3["llm.invoke('…')"]
+        U4["model.invoke('…')"]
+    end
+    subgraph L3["Layer 3 · integration packages (framework adapters)"]
+        A1["OpenAI"]
+        A2["ChatOpenAI"]
+        A3["GoogleGenerativeAI"]
+        A4["ChatGoogleGenerativeAI"]
+    end
+    subgraph L2["Layer 2 · langchain-core (framework abstractions)"]
+        B1["BaseLLM → str"]
+        B2["BaseChatModel → AIMessage"]
+    end
+    subgraph L1["Layer 1 · provider SDKs"]
+        S1["openai.OpenAI<br/>.completions"]
+        S2["openai.OpenAI<br/>.chat.completions"]
+        S3["genai.Client<br/>.models.generate_content"]
+    end
+    subgraph L0["Layer 0 · provider APIs"]
+        E1["OpenAI /v1/completions<br/>(completion)"]
+        E2["OpenAI /v1/chat/completions<br/>(chat)"]
+        E3["Gemini generateContent<br/>(chat only)"]
+    end
+
+    U1 --> A1
+    U2 --> A2
+    U3 --> A3
+    U4 --> A4
+
+    A1 -.->|is a| B1
+    A3 -.->|is a| B1
+    A2 -.->|is a| B2
+    A4 -.->|is a| B2
+
+    A1 --> S1 --> E1
+    A2 --> S2 --> E2
+    A3 -->|has a| A4
+    A4 --> S3 --> E3
+```
+
+Read each column top to bottom:
+
+| | Your code calls | Shape (Layer 2) | SDK (Layer 1) | Endpoint (Layer 0) |
+|---|---|---|---|---|
+| OpenAI LLM | `OpenAI` | `BaseLLM` | `openai` `.completions` | **completion** |
+| OpenAI chat | `ChatOpenAI` | `BaseChatModel` | `openai` `.chat.completions` | chat |
+| Gemini LLM | `GoogleGenerativeAI` | `BaseLLM` | *(via `ChatGoogleGenerativeAI`)* `genai.Client` | chat |
+| Gemini chat | `ChatGoogleGenerativeAI` | `BaseChatModel` | `genai.Client` | chat |
+
+OpenAI's LLM class still reaches a real completion endpoint. Gemini's LLM class has to go through a
+chat model, because Google offers no completion endpoint.
+
+### The name clash: `openai.OpenAI` vs `langchain_openai.OpenAI`
+
+| | `from openai import OpenAI` | `from langchain_openai import OpenAI` |
+|---|---|---|
+| Layer | **1 · SDK** (OpenAI's library) | **3 · framework adapter** (LangChain's) |
+| What it is | an HTTP client for every OpenAI endpoint | a `BaseLLM` for the completion endpoint |
+| Relationship | — | uses `openai.OpenAI` inside |
+
+**Same name, completely different things.** The import line tells you which one you have.
+
+### Rule of thumb: which layer is a class in?
+
+| Imported from | Layer | What it is |
+|---|---|---|
+| `langchain_core` | 2 | a framework **abstraction**: a shape, no real work |
+| `langchain_openai`, `langchain_google_genai`, `langchain_anthropic`, … | 3 | a framework **adapter**: has the shape, and calls an SDK inside |
+| `openai`, `google.genai`, `anthropic` | 1 | the provider's **SDK** |
+
+In this lab you only import from Layers 2 and 3. The SDK is used for you, and it's installed
+automatically as a dependency of the integration package.
+
+---
+
+## 5. Setup: keys, `.env`, packages
 
 ### Integration packages
 
@@ -240,6 +710,7 @@ Closed-source models live on the company's servers. You reach them over an **API
 needs a **key**.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     ENV[".env file<br/>GOOGLE_API_KEY=..."] -->|load_dotenv| OS["process environment variables"]
     OS -->|read automatically| CLS["ChatGoogleGenerativeAI(...)"]
@@ -270,11 +741,12 @@ flowchart LR
 
 ---
 
-## 5. Calling a model: `invoke()` and what comes back
+## 6. Calling a model: `invoke()` and what comes back
 
 ### The flow
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 sequenceDiagram
     participant Code as Your script
     participant Model as ChatGoogleGenerativeAI
@@ -342,7 +814,7 @@ AIMessage(
 
 ---
 
-## 6. Model parameters: temperature and max tokens
+## 7. Model parameters: temperature and max tokens
 
 ### Temperature: how random the output is
 
@@ -353,6 +825,7 @@ how creative or deterministic the responses are.
 Temperature reshapes those scores before one is picked:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     A["Model scores<br/>for each next token"] --> B["divide by temperature T"]
     B --> C["softmax →<br/>probabilities"]
@@ -412,7 +885,7 @@ With a limit of 10, the poem stops after about 10 tokens.
 
 ---
 
-## 7. Closed-source chat models: OpenAI, Anthropic, Google
+## 8. Closed-source chat models: OpenAI, Anthropic, Google
 
 The point of this section: **three different companies, nearly identical code.**
 
@@ -450,7 +923,7 @@ choose.
 
 ---
 
-## 8. Open-source models
+## 9. Open-source models
 
 ### Closed vs open source
 
@@ -458,6 +931,7 @@ choose.
 deploy** with no central provider controlling access.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     subgraph CLOSED["Closed source (GPT, Claude, Gemini)"]
         direction LR
@@ -495,6 +969,7 @@ flowchart LR
 ### Two ways to use an open-source model
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart TD
     Q["Use an open-source model"] --> API["① Through Hugging Face's API<br/>HuggingFaceEndpoint(repo_id, task)"]
     Q --> LOC["② Download and run locally<br/>HuggingFacePipeline.from_model_id(model_id, task, pipeline_kwargs)"]
@@ -548,6 +1023,7 @@ print(model.invoke("What is the capital of India").content)
 What happens on the first run:
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     A["first run"] --> B["download weights, config,<br/>tokenizer from the HF Hub"] --> C["save to the cache<br/>(~/.cache/huggingface)"] --> D["load into RAM"] --> E["run on CPU/GPU"]
     F["later runs"] --> C
@@ -565,7 +1041,7 @@ flowchart LR
 
 ---
 
-## 9. Embedding models
+## 10. Embedding models
 
 ### Purpose
 
@@ -575,6 +1051,7 @@ generate text. They make **semantic search** possible.
 ### Two methods
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     Q["'Delhi is the capital of India'"] -->|embed_query| V["one vector<br/>[0.12, -0.48, …]"]
     D["['Delhi is the capital of India',<br/>'Kolkata is the capital of West Bengal',<br/>'Paris is the capital of France']"] -->|embed_documents| VS["list of vectors (2D list)<br/>[[…], […], […]]"]
@@ -619,12 +1096,13 @@ the same way, with two extras worth knowing:
 
 ---
 
-## 10. Mini-app: document similarity
+## 11. Mini-app: document similarity
 
 **The problem:** you have 5 documents about cricketers. A user asks a question. Which document is
 it about?
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart TD
     subgraph ONCE["① Embed the documents (5 vectors)"]
         D1["Virat Kohli …"] & D2["MS Dhoni …"] & D3["Sachin Tendulkar …"] & D4["Rohit Sharma …"] & D5["Jasprit Bumrah …"] --> ED["embed_documents"] --> DV["5 vectors, same dimension"]
@@ -687,6 +1165,7 @@ The key point:
   That's **retrieval**.
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     subgraph INDEX["Once (indexing)"]
         DOCS["documents"] --> E1["embed"] --> VDB[("vector database")]
@@ -702,7 +1181,7 @@ This is exactly what RepoLens does with Postgres + pgvector.
 
 ---
 
-## 11. What changed in LangChain v1 (vs 0.3)
+## 12. What changed in LangChain v1 (vs 0.3)
 
 Most tutorials online were written against LangChain 0.3. This lab uses **`langchain` 1.5 / `langchain-core`
 1.8**. For *this* topic, the concepts and core API are the same. The differences:
@@ -720,6 +1199,7 @@ Most tutorials online were written against LangChain 0.3. This lab uses **`langc
 | Later topics | `LLMChain`, `ConversationBufferMemory`, `AgentExecutor` | moved to **`langchain-classic`**; agents are built with **`create_agent`** | learn the concept, then the v1 way |
 
 ```mermaid
+%%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 flowchart LR
     subgraph V03["LangChain 0.3"]
         A1["langchain<br/>chains, memory, agents, …"]
@@ -737,7 +1217,7 @@ flowchart LR
 
 ---
 
-## 12. How this connects to RepoLens and Issue Navigator
+## 13. How this connects to RepoLens and Issue Navigator
 
 | Concept from this topic | Where you've already used it / will use it |
 |---|---|
@@ -752,7 +1232,7 @@ flowchart LR
 
 ---
 
-## 13. Revision: cheat sheet, common errors, self-quiz
+## 14. Revision: cheat sheet, common errors, self-quiz
 
 ### One-page cheat sheet
 
@@ -775,7 +1255,7 @@ SIMILARITY:    embed docs once · embed the query · cosine_similarity([q], docs
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Authentication / "API key not found" | wrong variable name in `.env`, or `load_dotenv()` not called | use the exact names in §4; call `load_dotenv()` before creating the model |
+| Authentication / "API key not found" | wrong variable name in `.env`, or `load_dotenv()` not called | use the exact names in §5; call `load_dotenv()` before creating the model |
 | `404` / "model not found" | a retired model name from an old tutorial | use a current model name |
 | `429` / "quota exceeded" | free-tier rate limit | wait about a minute; space out calls |
 | Printing a giant object instead of the answer | printed the `AIMessage` | print `result.content` (or `result.text`) |
@@ -880,18 +1360,18 @@ RepoLens embedded its chunks.
 
 | File | Covers | Section |
 |---|---|---|
-| `1.LLMs/1_llm_demo.py` | the LLM interface: string in, string out | §2, §5 |
-| `2.ChatModels/1_chatmodel_openai.py` | `ChatOpenAI`, temperature, max tokens *(needs an OpenAI key)* | §6, §7 |
-| `2.ChatModels/2_chatmodel_anthropic.py` | `ChatAnthropic` *(needs Anthropic API credit)* | §7 |
-| `2.ChatModels/3_chatmodel_google.py` | `ChatGoogleGenerativeAI`, our main free model | §5–§7 |
-| `2.ChatModels/4_chatmodel_hf_api.py` | `HuggingFaceEndpoint` + `ChatHuggingFace` | §8 |
-| `2.ChatModels/5_chatmodel_hf_local.py` | `HuggingFacePipeline` + `ChatHuggingFace` | §8 |
-| `2.ChatModels/6_init_chat_model.py` | *extra:* switching providers with a string | §7, §11 |
-| `3.EmbeddingModels/1_embedding_openai_query.py` | `embed_query` | §9 |
-| `3.EmbeddingModels/2_embedding_openai_docs.py` | `embed_documents` | §9 |
-| `3.EmbeddingModels/3_embedding_hf_local.py` | `HuggingFaceEmbeddings`, local | §9 |
-| `3.EmbeddingModels/4_document_similarity.py` | the mini-app | §10 |
-| `3.EmbeddingModels/5_gemini_task_type.py` | *extra:* query vs document task types, normalisation, cosine by hand | §9, §12 |
+| `1.LLMs/llm_demo.py` | the LLM interface: string in, string out; an LLM wrapping a chat model | §2, §4, §6 |
+| `2.ChatModels/1_chatmodel_openai.py` | `ChatOpenAI`, temperature, max tokens *(needs an OpenAI key)* | §7, §8 |
+| `2.ChatModels/2_chatmodel_anthropic.py` | `ChatAnthropic` *(needs Anthropic API credit)* | §8 |
+| `2.ChatModels/3_chatmodel_google.py` | `ChatGoogleGenerativeAI`, our main free model | §6–§8 |
+| `2.ChatModels/4_chatmodel_hf_api.py` | `HuggingFaceEndpoint` + `ChatHuggingFace` | §9 |
+| `2.ChatModels/5_chatmodel_hf_local.py` | `HuggingFacePipeline` + `ChatHuggingFace` | §9 |
+| `2.ChatModels/6_init_chat_model.py` | *extra:* switching providers with a string | §8, §12 |
+| `3.EmbeddingModels/1_embedding_openai_query.py` | `embed_query` | §10 |
+| `3.EmbeddingModels/2_embedding_openai_docs.py` | `embed_documents` | §10 |
+| `3.EmbeddingModels/3_embedding_hf_local.py` | `HuggingFaceEmbeddings`, local | §10 |
+| `3.EmbeddingModels/4_document_similarity.py` | the mini-app | §11 |
+| `3.EmbeddingModels/5_gemini_task_type.py` | *extra:* query vs document task types, normalisation, cosine by hand | §10, §13 |
 
 ---
 
