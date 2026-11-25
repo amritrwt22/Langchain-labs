@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 # Project planning docs (kept local only)
 docs/
+
+# Personal study notes (kept local only)
+NOTES.md
