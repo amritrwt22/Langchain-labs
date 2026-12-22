@@ -533,15 +533,15 @@ This is a mental model, **not a promise that LangChain sends this exact system p
 %%{init: {"themeVariables": {"fontFamily": "monospace"}}}%%
 sequenceDiagram
     participant App as Application
-    participant LC as LangChain wrapper
-    participant Provider as Model provider
-    App->>LC: with_structured_output(schema)
-    Note over LC: Prepare provider-specific schema / method
+    participant LC as LangChain
+    participant Provider as Model Provider
+
+    App->>LC: Configure with_structured_output(schema)
     App->>LC: invoke(review_text)
-    LC->>Provider: Request + schema instructions
-    Provider-->>LC: Structured response / tool arguments
-    Note over LC: Parse; validate if schema type supports it
-    LC-->>App: dict or Pydantic instance
+    LC->>Provider: Send request with schema
+    Provider-->>LC: Return structured response
+    LC->>LC: Parse and validate response
+    LC-->>App: Return dict or Pydantic instance
 ```
 
 ### What the schema contributes
